@@ -120,11 +120,37 @@ def blend_weight(tile_size):
     return np.clip(np.outer(w, w).astype(np.float32), 1e-6, None)
 
 
-def scale_rgb(rgb):
+def validate_inference_args(args):
+    """Validate settings before loading the model or creating outputs."""
+    validate_window_params(args.tile_size, args.stride)
+    if args.batch_size <= 0:
+        raise ValueError("--batch-size must be positive.")
+    if not np.isfinite(args.threshold) or not 0 <= args.threshold <= 1:
+        raise ValueError("--threshold must be finite and in [0, 1].")
+    if len(args.rgb_bands) != 3 or min(args.rgb_bands) < 1:
+        raise ValueError("--rgb-bands must contain three positive band indices.")
+    for name, values in (("mean", args.mean), ("std", args.std)):
+        if len(values) != 3 or not np.isfinite(values).all():
+            raise ValueError(f"--{name} must contain three finite values.")
+    if np.any(np.asarray(args.std) <= 0):
+        raise ValueError("--std values must be positive.")
+    target_gsd = args.upsample_to_gsd
+    if target_gsd is not None and (not np.isfinite(target_gsd) or target_gsd <= 0):
+        raise ValueError("--upsample-to-gsd must be finite and positive.")
+
+
+def validate_rgb_values(rgb, mode):
+    """Keep source validation and per-window scaling consistent."""
+    if mode not in {"auto", "uint8", "percentile"}:
+        raise ValueError(f"Unsupported RGB scale mode: {mode}")
     if not np.isfinite(rgb).all():
         raise ValueError("Input RGB contains NaN or Inf. Preprocess the image before inference.")
-    if np.any(rgb < 0) or np.any(rgb > 255):
+    if mode == "uint8" and (np.any(rgb < 0) or np.any(rgb > 255)):
         raise ValueError("Input RGB values must be in [0, 255]. Rescale the image before inference.")
+
+
+def scale_rgb(rgb):
+    validate_rgb_values(rgb, "uint8")
     return rgb.astype(np.float32) / 255.0
 
 
@@ -135,7 +161,21 @@ def validate_source(src, bands):
         rgb = src.read(bands, window=window, masked=True)
         if np.ma.is_masked(rgb):
             raise ValueError("Input RGB contains NoData or masked pixels. Preprocess the image before inference.")
-        scale_rgb(rgb.data)
+        validate_rgb_values(rgb.data, "uint8")
+
+
+def validate_probabilities(probabilities, stage):
+    if not np.isfinite(probabilities).all():
+        raise RuntimeError(f"{stage} contain NaN or Inf; refusing to write invalid predictions.")
+
+
+def merge_probabilities(prob_sum, weight_sum):
+    """Reject incomplete or invalid predictions before writing any raster."""
+    if np.any(weight_sum <= 0):
+        raise RuntimeError("Inference left uncovered pixels; refusing to write incomplete predictions.")
+    probabilities = prob_sum / np.clip(weight_sum, 1e-6, None)
+    validate_probabilities(probabilities, "Merged probabilities")
+    return probabilities
 
 
 def read_patch(src, row, col, tile_size, bands, mean, std):
@@ -221,9 +261,7 @@ def maybe_upsampled_source(src, target_gsd):
 
 
 def run_inference(args):
-    validate_window_params(args.tile_size, args.stride)
-    if args.batch_size <= 0:
-        raise ValueError("--batch-size must be positive.")
+    validate_inference_args(args)
     paths = output_paths(args)
     Path(args.output_dir).mkdir(parents=True, exist_ok=True)
     if not args.overwrite:
@@ -257,8 +295,7 @@ def run_inference(args):
                     return
                 batch = torch.stack(patches, dim=0).to(device)
                 probs = predict_batch(model, batch).cpu().numpy()
-                if not np.isfinite(probs).all():
-                    raise RuntimeError("Model predictions contain NaN or Inf; refusing to write invalid predictions.")
+                validate_probabilities(probs, "Model predictions")
                 for prob, (row, col, h, w) in zip(probs, records):
                     prob_sum[row:row + h, col:col + w] += prob[:h, :w] * weight[:h, :w]
                     weight_sum[row:row + h, col:col + w] += weight[:h, :w]
@@ -283,11 +320,7 @@ def run_inference(args):
                         flush()
             flush()
 
-            if np.any(weight_sum <= 0):
-                raise RuntimeError("Inference left uncovered pixels; refusing to write incomplete predictions.")
-            prob = prob_sum / np.clip(weight_sum, 1e-6, None)
-            if not np.isfinite(prob).all():
-                raise RuntimeError("Merged probabilities contain NaN or Inf; refusing to write invalid predictions.")
+            prob = merge_probabilities(prob_sum, weight_sum)
             mask = (prob >= args.threshold).astype(np.uint8)
 
             if args.save_prob:

@@ -79,6 +79,12 @@ CUDA_VISIBLE_DEVICES=0 python infer_geotiff.py \
   --tile-size 512 --stride 384 --batch-size 4 --threshold 0.5
 ```
 
+### Built-in inference checks
+
+Input, RGB scaling, and sliding-window validation run automatically in `infer_geotiff.py`; no separate test scripts are needed. Before loading the model, the entry point validates tile/stride/batch settings, probability threshold, RGB band indices, normalization values, and optional target GSD. Source images are checked for invalid values and NoData/masked pixels before resampling.
+
+During prediction, nonfinite model outputs, uncovered pixels, and nonfinite merged probabilities stop processing before output rasters are written. Valid zero-valued pixels remain valid data.
+
 ### Outputs
 
 The binary mask is always saved to:
