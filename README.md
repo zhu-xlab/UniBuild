@@ -152,3 +152,11 @@ The Planet and Sentinel-2 datasets were constructed over globally distributed ur
   url           = {https://arxiv.org/abs/2609.37031}
 }
 ```
+
+## License
+
+This project is licensed under the [Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/).
+
+[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc/4.0/)
+
+You are free to share and adapt the code and model weights for non-commercial purposes, provided that appropriate credit is given. Commercial use is not permitted without prior permission from the authors.
